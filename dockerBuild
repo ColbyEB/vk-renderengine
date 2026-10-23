@@ -1,0 +1,31 @@
+#!/usr/bin/bash
+#!/bin/bash
+
+NAME="renderworkspace"
+
+if [ "$(docker ps -aq -f name=^${NAME}$)" ]; then
+    # Container exists (running or stopped)
+    if [ "$(docker ps -q -f name=^${NAME}$)" ]; then
+        echo "Container '${NAME}' is already running. Attaching..."
+        docker exec -it "${NAME}" fish
+    else
+        echo "Container '${NAME}' exists but is stopped. Starting and attaching..."
+        docker start -ai "${NAME}"
+    fi
+else
+    echo "Container '${NAME}' does not exist. Creating..."
+    docker run -v "$HOME/Projects/RenderEngine:/home/builder/workspace/RenderEngine" \
+           -v "$HOME/.config:/home/builder/.config" \
+           -e NVIDIA_DRIVER_CAPABILITIES=graphics,display,utility,compute \
+           -e XDG_RUNTIME_DIR=/tmp/xdg-runtime \
+           -e WAYLAND_DISPLAY=wayland-0 \
+           -v /run/user/$(id -u)/wayland-0:/tmp/xdg-runtime/wayland-0 \
+           --user $(id -u):$(id -g) \
+           --hostname renderworkspace \
+           --device nvidia.com/gpu=all \
+           --name "${NAME}" \
+           --rm \
+           -it renderengine fish
+
+fi
+

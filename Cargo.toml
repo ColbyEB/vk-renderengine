@@ -1,0 +1,13 @@
+[package]
+name = "my_glfw_project"
+version = "0.1.0"
+edition = "2024"
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+ash = { version = "0.38.0", features = ["linked", "debug" ]}
+glfw = { version = "0.63", features = ["vulkan"]}
+
+[build-dependencies]
+shaderc = "0.10.1"
