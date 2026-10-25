@@ -15,7 +15,7 @@ use ash::{
         PipelineCache, QueueFlags, ShaderStageFlags, SurfaceKHR, SwapchainCreateFlagsKHR,
     },
 };
-use glfw::{Action, Context, Key, Platform::Null, ffi};
+use glfw::{Action, Context, Key, Platform::Null};
 
 mod config;
 mod diagnostics;
@@ -601,6 +601,9 @@ impl<'a> PipelineBuilder<'a> {
         pipeline
     }
 }
+fn main_new() {
+    let base = BaseVK::new(1920, 1080).unwrap();
+}
 fn main() {
     let mut glfw = glfw::init(glfw::fail_on_errors).unwrap();
 
@@ -625,7 +628,7 @@ fn main() {
         )
     };
 
-    //diagnostics::print_sys_info(&inst, surface, surface_khr);
+    diagnostics::print_sys_info(&inst, surface, surface_khr);
     let (physdev, extensions) = config::pickdevice(&inst);
     let queue_family_properties =
         unsafe { inst.get_physical_device_queue_family_properties(physdev) };
@@ -688,7 +691,7 @@ fn main() {
     println!("114124");
     let (fence, presentsem, rendersem) = init_sync_structures(&device);
 
-    let (swapchain_device, swapchain, format) =
+    /*let (swapchain_device, swapchain, format) =
         init_swapchain(&device, &inst, physdev, &surface, surface_khr, &extent);
     window.set_key_polling(true);
     window.make_current();
@@ -716,6 +719,7 @@ fn main() {
             handle_window_event(&mut window, event);
         }
     }
+    */
 }
 
 fn handle_window_event(window: &mut glfw::Window, event: glfw::WindowEvent) {
@@ -947,5 +951,3 @@ fn init_sync_structures(dev: &ash::Device) -> (vk::Fence, vk::Semaphore, vk::Sem
     };
     (fence, present_semaphore, render_semaphore)
 }
-
-fn init_commands() {}

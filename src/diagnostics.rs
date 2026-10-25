@@ -1,12 +1,12 @@
 extern crate ash;
 use ash::Instance;
 use ash::vk;
+use std::ffi::CStr;
 pub fn print_sys_info(
     instance: &Instance,
     surface: ash::khr::surface::Instance,
     surface_khr: vk::SurfaceKHR,
 ) {
-    todo!();
     let physicaldevices_result = unsafe { instance.enumerate_physical_devices() };
     let physicaldevices = match physicaldevices_result {
         Ok(d) => d,
@@ -20,6 +20,7 @@ pub fn print_sys_info(
                 .expect("not a valid str")
                 .to_str()
                 .expect("not a valid str2")
+                .to_string()
         });
         println!("{}", unsafe {
             instance
