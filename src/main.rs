@@ -21,10 +21,7 @@ mod config;
 mod diagnostics;
 mod loadshaders;
 
-use loadshaders::load_shaders;
 const MAX_FRAME_LATENCY: usize = 3;
-static APP_NAME: &'static str = "Example Triangle";
-static ENGINE_NAME: &'static str = "Example Engine";
 
 unsafe extern "system" fn vulkan_debug_callback(
     message_severity: vk::DebugUtilsMessageSeverityFlagsEXT,
@@ -125,6 +122,7 @@ struct BaseVK {
     present_queue: vk::Queue,
 
     window: glfw::PWindow,
+    glfw: glfw::Glfw,
     surface: vk::SurfaceKHR,
     surface_format: vk::SurfaceFormatKHR,
     surface_resolution: vk::Extent2D,
@@ -148,9 +146,146 @@ struct BaseVK {
 }
 
 impl BaseVK {
+    pub fn draw_frame(&mut self) {
+        let fence = self.draw_commands_reuse_fences[0];
+        let cmd = self.draw_command_buffers[0];
+        let acquire_sem = self.present_complete_semaphores[0];
+        unsafe {
+            self.device
+                .wait_for_fences(&[fence], true, u64::MAX)
+                .unwrap();
+            self.device.reset_fences(&[fence]).unwrap();
+            let (idx, _suboptimal) = self
+                .swapchain_loader
+                .acquire_next_image(self.swapchain, u64::MAX, acquire_sem, vk::Fence::null())
+                .unwrap();
+            let image = self.present_images[idx as usize];
+            let render_sem = self.rendering_complete_semaphores[idx as usize];
+            let range = vk::ImageSubresourceRange::default()
+                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .level_count(1)
+                .layer_count(1);
+            record_submit_commandbuffer(
+                &self.device,
+                cmd,
+                fence,
+                self.present_queue,
+                &[vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT],
+                &[acquire_sem],
+                &[render_sem],
+                |device, cb| {
+                    let to_clear = vk::ImageMemoryBarrier::default()
+                        .image(image)
+                        .subresource_range(range)
+                        .old_layout(vk::ImageLayout::UNDEFINED)
+                        .new_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .dst_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+                    device.cmd_pipeline_barrier(
+                        cb,
+                        vk::PipelineStageFlags::COLOR_ATTACHMENT_OUTPUT,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        &[to_clear],
+                    );
+                    let color = vk::ClearColorValue {
+                        float32: [0.1, 0.2, 0.4, 1.0],
+                    };
+                    device.cmd_clear_color_image(
+                        cb,
+                        image,
+                        vk::ImageLayout::TRANSFER_DST_OPTIMAL,
+                        &color,
+                        &[range],
+                    );
+
+                    let to_present = vk::ImageMemoryBarrier::default()
+                        .image(image)
+                        .subresource_range(range)
+                        .old_layout(vk::ImageLayout::TRANSFER_DST_OPTIMAL)
+                        .new_layout(vk::ImageLayout::PRESENT_SRC_KHR)
+                        .src_access_mask(vk::AccessFlags::TRANSFER_WRITE);
+                    device.cmd_pipeline_barrier(
+                        cb,
+                        vk::PipelineStageFlags::TRANSFER,
+                        vk::PipelineStageFlags::BOTTOM_OF_PIPE,
+                        vk::DependencyFlags::empty(),
+                        &[],
+                        &[],
+                        &[to_present],
+                    );
+                },
+            );
+
+            let swapchains = [self.swapchain];
+            let indices = [idx];
+            let wait = [render_sem];
+            let present_info = vk::PresentInfoKHR::default()
+                .wait_semaphores(&wait)
+                .swapchains(&swapchains)
+                .image_indices(&indices);
+            self.swapchain_loader
+                .queue_present(self.present_queue, &present_info)
+                .unwrap();
+        }
+    }
+
+    pub fn load_shaders(&mut self) {
+        let frag = loadshaders::load_shaders(loadshaders::ShaderType::Frag);
+        let vert = loadshaders::load_shaders(loadshaders::ShaderType::Vert);
+
+        let frag_create_info = vk::ShaderModuleCreateInfo::default().code(&frag);
+        let vert_create_info = vk::ShaderModuleCreateInfo::default().code(&vert);
+
+        let frag_stage_create_info = unsafe {
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::FRAGMENT)
+                .module(
+                    self.device
+                        .create_shader_module(&frag_create_info, None)
+                        .unwrap(),
+                )
+                .name(c"main")
+        };
+        let vert_stage_create_info = unsafe {
+            vk::PipelineShaderStageCreateInfo::default()
+                .stage(vk::ShaderStageFlags::VERTEX)
+                .module(
+                    self.device
+                        .create_shader_module(&vert_create_info, None)
+                        .unwrap(),
+                )
+                .name(c"main")
+        };
+
+        let viewport_state_create_info =
+            vk::PipelineViewportStateCreateInfo::default().viewport_count(1);
+        let vertex_input_state_create_info = vk::PipelineVertexInputStateCreateInfo::default();
+        let rasterization_state_create_info =
+            vk::PipelineRasterizationStateCreateInfo::default().line_width(1.0f32);
+
+        let stages_create_infos = [vert_stage_create_info, frag_stage_create_info];
+        let pipeline_create_info = vk::GraphicsPipelineCreateInfo::default()
+            .stages(&stages_create_infos)
+            .vertex_input_state(&vertex_input_state_create_info)
+            .viewport_state(&viewport_state_create_info)
+            .rasterization_state(&rasterization_state_create_info);
+        unsafe {
+            self.device.create_graphics_pipelines(
+                vk::PipelineCache::null(),
+                &[pipeline_create_info],
+                None,
+            )
+        };
+    }
+
     pub fn new(window_width: u32, window_height: u32) -> Result<Self, Box<dyn Error>> {
         let mut glfw = glfw::init(glfw::fail_on_errors).unwrap();
-        let (window, _) = glfw
+        glfw.window_hint(glfw::WindowHint::Visible(true));
+        glfw.window_hint(glfw::WindowHint::ClientApi(glfw::ClientApiHint::NoApi));
+        assert!(glfw.vulkan_supported());
+        let (mut window, _) = glfw
             .create_window(
                 window_width,
                 window_height,
@@ -158,6 +293,8 @@ impl BaseVK {
                 glfw::WindowMode::Windowed,
             )
             .expect("Failed to create GLFW window");
+        window.set_key_polling(true);
+
         let entry = Entry::linked();
 
         let app_name = c"VulkanTriangle";
@@ -168,12 +305,14 @@ impl BaseVK {
             .engine_name(app_name)
             .engine_version(0)
             .api_version(vk::make_api_version(0, 1, 0, 0));
-        let extension_cstrings: Vec<CString> = glfw
+        let mut extension_cstrings: Vec<CString> = glfw
             .get_required_instance_extensions()
             .unwrap()
             .into_iter()
             .map(|s| CString::new(s).unwrap())
             .collect();
+
+        extension_cstrings.push(CString::from(vk::EXT_DEBUG_UTILS_NAME));
         let extension_names: Vec<*const i8> =
             extension_cstrings.iter().map(|s| s.as_ptr()).collect();
         let create_flags = vk::InstanceCreateFlags::default();
@@ -213,16 +352,19 @@ impl BaseVK {
                 .create_debug_utils_messenger(&debug_info, None)
                 .unwrap()
         };
-
-        let mut raw_surface = std::ptr::null_mut();
-        unsafe {
+        let mut surface_unint: std::mem::MaybeUninit<vk::SurfaceKHR> =
+            std::mem::MaybeUninit::uninit();
+        if unsafe {
             window.create_window_surface(
-                instance.handle().as_raw() as usize as _,
+                instance.handle().as_raw() as _,
                 std::ptr::null(),
-                &mut raw_surface,
-            );
-        };
-        let surface = vk::SurfaceKHR::from_raw(raw_surface as usize as u64);
+                surface_unint.as_mut_ptr() as _,
+            )
+        } != vk::Result::SUCCESS.as_raw()
+        {
+            panic!("Failed to create GLFW window surface.");
+        }
+        let surface = unsafe { surface_unint.assume_init() };
         let surface_loader = surface::Instance::new(&entry, &instance);
         let physical_devices = unsafe {
             instance
@@ -325,7 +467,7 @@ impl BaseVK {
             .image_color_space(surface_format.color_space)
             .image_format(surface_format.format)
             .image_extent(surface_resolution)
-            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
+            .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST)
             .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
             .pre_transform(pre_transform)
             .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
@@ -372,7 +514,7 @@ impl BaseVK {
                     .components(vk::ComponentMapping {
                         r: vk::ComponentSwizzle::R,
                         g: vk::ComponentSwizzle::G,
-                        b: vk::ComponentSwizzle::G,
+                        b: vk::ComponentSwizzle::B,
                         a: vk::ComponentSwizzle::A,
                     })
                     .subresource_range(vk::ImageSubresourceRange {
@@ -396,7 +538,9 @@ impl BaseVK {
             .array_layers(1)
             .samples(vk::SampleCountFlags::TYPE_1)
             .tiling(vk::ImageTiling::OPTIMAL)
-            .usage(vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT)
+            .usage(
+                vk::ImageUsageFlags::DEPTH_STENCIL_ATTACHMENT | vk::ImageUsageFlags::TRANSFER_DST,
+            )
             .sharing_mode(vk::SharingMode::EXCLUSIVE);
 
         let depth_image = unsafe { device.create_image(&depth_image_create_info, None).unwrap() };
@@ -506,7 +650,6 @@ impl BaseVK {
                     .expect("Create fence failed.")
             })
         };
-
         Ok(Self {
             entry,
             instance,
@@ -515,6 +658,7 @@ impl BaseVK {
             physdev,
             device_memory_properties,
             window,
+            glfw,
             surface_loader,
             surface_format,
             present_queue,
@@ -540,414 +684,11 @@ impl BaseVK {
     }
 }
 
-struct PipelineBuilder<'a> {
-    shader_stages: Vec<vk::PipelineShaderStageCreateInfo<'a>>,
-    vertex_input_info: vk::PipelineVertexInputStateCreateInfo<'a>,
-    input_assembly: vk::PipelineInputAssemblyStateCreateInfo<'a>,
-    viewport: vk::Viewport,
-    scissor: vk::Rect2D,
-    rasterizer: vk::PipelineRasterizationStateCreateInfo<'a>,
-    color_blend_attachment: vk::PipelineColorBlendAttachmentState,
-    multisampling: vk::PipelineMultisampleStateCreateInfo<'a>,
-    pipeline_layout: vk::PipelineLayout,
-}
-
-impl<'a> PipelineBuilder<'a> {
-    fn build_pipeline(
-        self,
-        device: &ash::Device,
-        cache: vk::PipelineCache,
-        pass: &vk::RenderPass,
-    ) -> vk::Pipeline {
-        let viewport_state = vk::PipelineViewportStateCreateInfo {
-            viewport_count: 1,
-            p_viewports: &self.viewport,
-            scissor_count: 1,
-            p_scissors: &self.scissor,
-            ..Default::default()
-        };
-
-        let color_blending = vk::PipelineColorBlendStateCreateInfo {
-            logic_op_enable: vk::FALSE,
-            logic_op: vk::LogicOp::COPY,
-            attachment_count: 1,
-            p_attachments: &self.color_blend_attachment,
-
-            ..Default::default()
-        };
-        let pipeline_info = vk::GraphicsPipelineCreateInfo {
-            stage_count: self.shader_stages.len() as u32,
-            p_stages: self.shader_stages.as_ptr(),
-            p_vertex_input_state: &self.vertex_input_info,
-            p_input_assembly_state: &self.input_assembly,
-            p_viewport_state: &viewport_state,
-            p_rasterization_state: &self.rasterizer,
-            p_multisample_state: &self.multisampling,
-            p_color_blend_state: &color_blending,
-            layout: self.pipeline_layout,
-            render_pass: *pass,
-            subpass: 0,
-            ..Default::default()
-        };
-        println!("7");
-        let pipeline = unsafe {
-            *device
-                .create_graphics_pipelines(cache, &[pipeline_info], None)
-                .unwrap()
-                .get(0)
-                .unwrap()
-        };
-        println!("8");
-        pipeline
-    }
-}
-fn main_new() {
-    let base = BaseVK::new(1920, 1080).unwrap();
-}
 fn main() {
-    let mut glfw = glfw::init(glfw::fail_on_errors).unwrap();
-
-    let (_entry, inst) = loadvk(&mut glfw);
-    let mut surface_khr = vk::SurfaceKHR::null();
-    let mut surface = ash::khr::surface::Instance::new(&_entry, &inst);
-
-    glfw.window_hint(glfw::WindowHint::ClientApi(glfw::ClientApiHint::NoApi));
-    let (mut window, events) = glfw
-        .create_window(
-            1920,
-            1080,
-            "Tutorial game window",
-            glfw::WindowMode::Windowed,
-        )
-        .expect("Failed to create GLFW window.");
-    let result = unsafe {
-        window.create_window_surface(
-            inst.handle().as_raw() as *mut _,
-            std::ptr::null(),
-            &mut surface_khr as *mut ash::vk::SurfaceKHR as *mut _,
-        )
-    };
-
-    diagnostics::print_sys_info(&inst, surface, surface_khr);
-    let (physdev, extensions) = config::pickdevice(&inst);
-    let queue_family_properties =
-        unsafe { inst.get_physical_device_queue_family_properties(physdev) };
-    let mut graphics = 0;
-    for (i, family) in queue_family_properties.iter().enumerate() {
-        if family.queue_flags & QueueFlags::GRAPHICS != QueueFlags::default() {
-            graphics = i;
-        }
+    let mut base = BaseVK::new(1920, 1080).unwrap();
+    base.load_shaders();
+    while !base.window.should_close() {
+        base.glfw.poll_events();
+        base.draw_frame();
     }
-    let command_pool_info = vk::CommandPoolCreateInfo {
-        queue_family_index: graphics as u32,
-        flags: vk::CommandPoolCreateFlags::RESET_COMMAND_BUFFER,
-        ..Default::default()
-    };
-
-    let queue_create_infos = vec![vk::DeviceQueueCreateInfo {
-        queue_family_index: graphics as u32,
-        queue_count: 1,
-        p_queue_priorities: &1.0f32,
-        ..Default::default()
-    }];
-
-    let create_info = DeviceCreateInfo {
-        queue_create_info_count: 1,
-        p_queue_create_infos: queue_create_infos.as_ptr(),
-        pp_enabled_extension_names: extensions.as_ptr(),
-        enabled_extension_count: extensions.len() as u32,
-        ..Default::default()
-    };
-    let device: ash::Device = match unsafe { inst.create_device(physdev, &create_info, None) } {
-        Ok(dev) => dev,
-        Err(_) => panic!("unable to create logical device"),
-    };
-    let extent = vk::Extent2D {
-        width: 1920u32,
-        height: 1080u32,
-    };
-    let command_pool = unsafe {
-        device
-            .create_command_pool(&command_pool_info, None)
-            .expect("unable to create command pool")
-    };
-
-    let pass = init_default_renderpass(&device);
-
-    let command_buffer_allocate_info = vk::CommandBufferAllocateInfo {
-        command_pool,
-        command_buffer_count: 1,
-        ..Default::default()
-    };
-    let main_command_buffer_vec: Vec<vk::CommandBuffer> = unsafe {
-        device
-            .allocate_command_buffers(&command_buffer_allocate_info)
-            .expect("unable to allocate command buffers")
-    };
-    println!("147");
-    let main_command_buffer = unsafe { main_command_buffer_vec.get_unchecked(0) };
-    println!("1515");
-    let pipeline = unsafe { initialize_simple_pipeline(&device, &extent, &pass) };
-    println!("114124");
-    let (fence, presentsem, rendersem) = init_sync_structures(&device);
-
-    /*let (swapchain_device, swapchain, format) =
-        init_swapchain(&device, &inst, physdev, &surface, surface_khr, &extent);
-    window.set_key_polling(true);
-    window.make_current();
-
-    while !window.should_close() {
-        unsafe {
-            device
-                .wait_for_fences(&[fence], true, 10000000)
-                .expect("waiting for fences failed");
-            device
-                .reset_fences(&[fence])
-                .expect("resetting fences failed");
-            swapchain_device
-                .acquire_next_image(swapchain, 1000000000, presentsem, fence)
-                .expect("image aquisition failure");
-            device
-                .reset_command_buffer(
-                    *main_command_buffer,
-                    CommandBufferResetFlags::RELEASE_RESOURCES,
-                )
-                .expect("failed to reset command buffer");
-        }
-        glfw.poll_events();
-        for (_, event) in glfw::flush_messages(&events) {
-            handle_window_event(&mut window, event);
-        }
-    }
-    */
-}
-
-fn handle_window_event(window: &mut glfw::Window, event: glfw::WindowEvent) {
-    match event {
-        glfw::WindowEvent::Key(Key::Escape, _, Action::Press, _) => window.set_should_close(true),
-        _ => {}
-    }
-}
-
-pub fn loadvk(glfw: &mut glfw::Glfw) -> (Entry, ash::Instance) {
-    let glfw_extensions = glfw
-        .get_required_instance_extensions()
-        .expect("failed to get glfw instance extensions");
-
-    for extension in glfw_extensions.iter() {
-        println!("extensions: {}", extension);
-    }
-
-    let glfw_extensions_cstr_vec: Vec<CString> = glfw_extensions
-        .iter()
-        .map(|s| CString::new(s.as_str()).expect("cstring failed"))
-        .collect();
-
-    let glfw_extensions_cstr_ptr: Vec<*const i8> = glfw_extensions_cstr_vec
-        .iter()
-        .map(|s| s.as_ptr())
-        .collect();
-
-    let glfw_extensions_cstr = &glfw_extensions_cstr_ptr;
-
-    let entry = unsafe { Entry::load() }.expect("failed to enter");
-
-    let app_info = vk::ApplicationInfo {
-        api_version: vk::make_api_version(0, 1, 0, 0),
-        ..Default::default()
-    };
-    let create_info = vk::InstanceCreateInfo::default()
-        .application_info(&app_info)
-        .enabled_extension_names(glfw_extensions_cstr);
-    let instance =
-        unsafe { entry.create_instance(&create_info, None) }.expect("unable to create instance");
-    (entry, instance)
-}
-
-unsafe fn initialize_simple_pipeline(
-    dev: &ash::Device,
-    extent: &vk::Extent2D,
-    pass: &vk::RenderPass,
-) -> vk::Pipeline {
-    let triangle_pipeline_layout_info = vk::PipelineLayoutCreateInfo {
-        ..Default::default()
-    };
-
-    let triangle_pipeline_layout = unsafe {
-        dev.create_pipeline_layout(&triangle_pipeline_layout_info, None)
-            .expect("failed to create triangle pipeline layout")
-    };
-    println!("1");
-    let pipeline_cache =
-        unsafe { dev.create_pipeline_cache(&vk::PipelineCacheCreateInfo::default(), None) }
-            .expect("failed to create pipeline cache");
-
-    println!("2");
-    let triangle_vertex_shader = load_shaders(loadshaders::ShaderType::Vert);
-    let triangle_vertex_shader_module_info = vk::ShaderModuleCreateInfo {
-        code_size: triangle_vertex_shader.len() * size_of::<u32>(),
-        p_code: triangle_vertex_shader.as_ptr(),
-        ..Default::default()
-    };
-
-    println!("3");
-    let triangle_vertex_shader_module =
-        unsafe { dev.create_shader_module(&triangle_vertex_shader_module_info, None) }
-            .expect("failed to create vertex shader module");
-
-    let triangle_fragment_shader = load_shaders(loadshaders::ShaderType::Frag);
-    let triangle_fragment_shader_module_info = vk::ShaderModuleCreateInfo {
-        code_size: triangle_fragment_shader.len() * size_of::<u32>(),
-        p_code: triangle_fragment_shader.as_ptr(),
-        ..Default::default()
-    };
-
-    println!("4");
-    let triangle_fragment_shader_module =
-        unsafe { dev.create_shader_module(&triangle_fragment_shader_module_info, None) }
-            .expect("failed to create fragment shader module");
-
-    println!("5");
-    let pipeline_builder = PipelineBuilder {
-        shader_stages: vec![
-            vk::PipelineShaderStageCreateInfo {
-                stage: ShaderStageFlags::VERTEX,
-                module: triangle_vertex_shader_module,
-                p_name: c"main".as_ptr(),
-                ..Default::default()
-            },
-            vk::PipelineShaderStageCreateInfo {
-                stage: ShaderStageFlags::FRAGMENT,
-                module: triangle_fragment_shader_module,
-                p_name: c"main2".as_ptr(),
-                ..Default::default()
-            },
-        ],
-        vertex_input_info: vk::PipelineVertexInputStateCreateInfo::default(),
-        input_assembly: vk::PipelineInputAssemblyStateCreateInfo {
-            topology: vk::PrimitiveTopology::TRIANGLE_LIST,
-            primitive_restart_enable: false as u32,
-            ..Default::default()
-        },
-        viewport: vk::Viewport {
-            x: 0.0f32,
-            y: 0.0f32,
-            width: extent.width as f32,
-            height: extent.height as f32,
-            min_depth: 0.0f32,
-            max_depth: 1.0f32,
-        },
-        scissor: vk::Rect2D {
-            offset: Offset2D { x: 0, y: 0 },
-            extent: *extent,
-        },
-        rasterizer: vk::PipelineRasterizationStateCreateInfo {
-            polygon_mode: vk::PolygonMode::FILL,
-            line_width: 1.0f32,
-            ..Default::default()
-        },
-        multisampling: vk::PipelineMultisampleStateCreateInfo::default()
-            .rasterization_samples(vk::SampleCountFlags::TYPE_1),
-        color_blend_attachment: vk::PipelineColorBlendAttachmentState::default()
-            .color_write_mask(vk::ColorComponentFlags::RGBA),
-        pipeline_layout: triangle_pipeline_layout,
-    };
-    pipeline_builder.build_pipeline(dev, pipeline_cache, pass)
-}
-
-fn init_swapchain(
-    dev: &ash::Device,
-    instance: &ash::Instance,
-    physdev: vk::PhysicalDevice,
-    surface_loader: &ash::khr::surface::Instance,
-    surface: vk::SurfaceKHR,
-    window_extent: &vk::Extent2D,
-) -> (ash::khr::swapchain::Device, vk::SwapchainKHR, vk::Format) {
-    println!("boom");
-    let swapchain_device = ash::khr::swapchain::Device::new(instance, dev);
-
-    let caps = unsafe { surface_loader.get_physical_device_surface_capabilities(physdev, surface) }
-        .expect("surface caps");
-    let formats = unsafe { surface_loader.get_physical_device_surface_formats(physdev, surface) }
-        .expect("surface formats");
-
-    let chosen = formats
-        .iter()
-        .find(|f| {
-            f.format == vk::Format::B8G8R8A8_SRGB
-                && f.color_space == vk::ColorSpaceKHR::SRGB_NONLINEAR
-        })
-        .unwrap_or(&formats[0]);
-
-    let mut image_count = caps.min_image_count + 1;
-    if caps.max_image_count > 0 {
-        image_count = image_count.min(caps.max_image_count);
-    }
-
-    let info = vk::SwapchainCreateInfoKHR::default()
-        .surface(surface)
-        .min_image_count(image_count)
-        .image_format(chosen.format)
-        .image_color_space(chosen.color_space)
-        .image_extent(*window_extent)
-        .image_array_layers(1)
-        .image_usage(vk::ImageUsageFlags::COLOR_ATTACHMENT)
-        .image_sharing_mode(vk::SharingMode::EXCLUSIVE)
-        .pre_transform(caps.current_transform)
-        .composite_alpha(vk::CompositeAlphaFlagsKHR::OPAQUE)
-        .present_mode(vk::PresentModeKHR::FIFO)
-        .clipped(true);
-    println!("hehe");
-    let swapchain = unsafe { swapchain_device.create_swapchain(&info, None) }
-        .expect("unable to create swapchain");
-    println!("haha");
-    (swapchain_device, swapchain, chosen.format)
-}
-
-fn init_default_renderpass(dev: &ash::Device) -> vk::RenderPass {
-    let color_attachment = vk::AttachmentDescription {
-        ..Default::default()
-    };
-    let color_attachment_ref = vk::AttachmentReference {
-        attachment: 0,
-        layout: vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL,
-    };
-    let subpass = vk::SubpassDescription {
-        pipeline_bind_point: vk::PipelineBindPoint::GRAPHICS,
-        color_attachment_count: 1,
-        p_color_attachments: &color_attachment_ref,
-        ..Default::default()
-    };
-    let render_pass_create_info = vk::RenderPassCreateInfo {
-        attachment_count: 1,
-        p_attachments: &color_attachment,
-        subpass_count: 1,
-        p_subpasses: &subpass,
-        ..Default::default()
-    };
-    unsafe {
-        dev.create_render_pass(&render_pass_create_info, None)
-            .expect("unable to initialize render pass")
-    }
-}
-
-fn init_sync_structures(dev: &ash::Device) -> (vk::Fence, vk::Semaphore, vk::Semaphore) {
-    let fence_info = vk::FenceCreateInfo {
-        flags: vk::FenceCreateFlags::SIGNALED,
-        ..Default::default()
-    };
-
-    let fence = unsafe {
-        dev.create_fence(&fence_info, None)
-            .expect("failed to init fence")
-    };
-    let present_semaphore = unsafe {
-        dev.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-            .expect("failed to init semaphore")
-    };
-    let render_semaphore = unsafe {
-        dev.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)
-            .expect("failed to init semaphore")
-    };
-    (fence, present_semaphore, render_semaphore)
 }
