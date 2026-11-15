@@ -6,8 +6,11 @@ edition = "2024"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-ash = { version = "0.38.0", features = ["linked", "debug", "std" ]}
-glfw = { version = "0.63", features = ["vulkan"]}
+image = "0.25.10"
+vulkano = "0.34.0"
+vulkano-shaders = "0.34.0"
 
 [build-dependencies]
-shaderc = "0.10.1"
+
+[profile.dev]
+opt-level = 1 
