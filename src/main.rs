@@ -1,84 +1,95 @@
 use image::{ImageBuffer, Rgba};
-use vulkano::VulkanError::ImageUsageNotSupported;
-use vulkano::VulkanLibrary;
+use shader::MyVertex;
+use std::sync::Arc;
 use vulkano::buffer::{Buffer, BufferContents, BufferCreateInfo, BufferUsage};
 use vulkano::command_buffer::allocator::{
     StandardCommandBufferAllocator, StandardCommandBufferAllocatorCreateInfo,
 };
 use vulkano::command_buffer::{
     AutoCommandBufferBuilder, ClearColorImageInfo, CommandBufferUsage, CopyBufferInfo,
-    CopyImageToBufferInfo,
+    CopyImageToBufferInfo, RenderPassBeginInfo, SubpassBeginInfo, SubpassContents, SubpassEndInfo,
 };
 use vulkano::descriptor_set::allocator::StandardDescriptorSetAllocator;
-use vulkano::descriptor_set::{PersistentDescriptorSet, WriteDescriptorSet};
-use vulkano::device::{Device, DeviceCreateInfo, QueueCreateInfo, QueueFlags};
-use vulkano::format::{ClearColorValue, Format};
-use vulkano::image::view::ImageView;
+use vulkano::device::physical::PhysicalDeviceType;
+use vulkano::device::{Device, DeviceCreateInfo, DeviceExtensions, QueueCreateInfo, QueueFlags};
+use vulkano::format::Format;
 use vulkano::image::{Image, ImageCreateInfo, ImageType, ImageUsage};
 use vulkano::instance::{Instance, InstanceCreateFlags, InstanceCreateInfo};
-use vulkano::pipeline::{Pipeline, PipelineBindPoint};
-use vulkano::sync::{self, GpuFuture};
-
 use vulkano::memory::allocator::{AllocationCreateInfo, MemoryTypeFilter, StandardMemoryAllocator};
+use vulkano::pipeline::graphics::viewport::Viewport;
+use vulkano::shader::spirv::MemoryModel::Vulkan;
+use vulkano::swapchain::{Surface, SwapchainCreateInfo, SwapchainPresentInfo};
+use vulkano::sync::future::FenceSignalFuture;
+use vulkano::sync::{self, GpuFuture, event};
+use vulkano::{Validated, VulkanError, VulkanLibrary, swapchain};
+use winit::dpi::Position::Physical;
 
-use std::sync::Arc;
+use winit::event::{Event, WindowEvent};
+use winit::event_loop::{ControlFlow, EventLoop};
+use winit::window::{Window, WindowBuilder};
+
+use crate::init::{get_command_buffers, get_framebuffers, get_pipeline, get_render_pass};
+use crate::shader::{get_fragment_shader_module, get_vertex_shader_module};
 
 mod computeshader;
 mod fractal;
+mod init;
+mod shader;
 
 fn main() {
+    let event_loop = EventLoop::new();
+    let required_extensions = Surface::required_extensions(&event_loop);
+
     let library = VulkanLibrary::new().expect("no local Vulkan Library/DLL");
     let instance = Instance::new(
         library,
         InstanceCreateInfo {
             flags: InstanceCreateFlags::ENUMERATE_PORTABILITY,
+            enabled_extensions: required_extensions,
             ..Default::default()
         },
     )
     .expect("failed to create instance");
 
-    let physical_device = instance
-        .enumerate_physical_devices()
-        .expect("could not enumerate physical devices")
-        .next()
-        .expect("no suitable rendering devices");
+    let window = Arc::new(WindowBuilder::new().build(&event_loop).unwrap());
 
-    for family in physical_device.queue_family_properties() {
-        println!(
-            "Found a queue family with {:?} queue(s)",
-            family.queue_count
-        );
-    }
+    let surface = Surface::from_window(instance.clone(), window.clone()).unwrap();
 
-    let queue_family_index = physical_device
-        .queue_family_properties()
-        .iter()
-        .position(|queue_family_properties| {
-            queue_family_properties
-                .queue_flags
-                .contains(QueueFlags::GRAPHICS)
-        })
-        .expect("couldn't find a graphical queue family") as u32;
+    let (physical_device, queue_family_index) = init::select_physical_device(&instance, &surface);
 
-    let (device, mut queues) = Device::new(
-        physical_device,
-        DeviceCreateInfo {
-            queue_create_infos: vec![QueueCreateInfo {
-                queue_family_index,
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-    )
-    .expect("failed to create device");
-    let queue = queues.next().unwrap();
-
+    let (device, queue) = init::create_logical_device(&physical_device, queue_family_index);
     let memory_allocator = Arc::new(StandardMemoryAllocator::new_default(device.clone()));
-    let data: i32 = 12;
-    let buffer = Buffer::from_data(
+
+    let caps = physical_device
+        .surface_capabilities(&surface, Default::default())
+        .expect("failed to get surface capabilities");
+
+    let dimensions = window.inner_size();
+
+    let (mut swapchain, images) =
+        init::create_swapchain(&device, &physical_device, &surface, caps, dimensions);
+    let command_buffer_allocator = StandardCommandBufferAllocator::new(
+        device.clone(),
+        StandardCommandBufferAllocatorCreateInfo::default(),
+    );
+
+    let render_pass = get_render_pass(&device, &swapchain);
+
+    let mut framebuffers = get_framebuffers(&images, &render_pass);
+
+    let mut viewport = Viewport {
+        offset: [0.0, 0.0],
+        extent: window.inner_size().into(),
+        depth_range: 0.0..=1.0,
+    };
+    let vertex1 = MyVertex::new([-0.5, -0.5]);
+    let vertex2 = MyVertex::new([0.0, 0.5]);
+    let vertex3 = MyVertex::new([0.5, -0.25]);
+
+    let vertex_buffer = Buffer::from_iter(
         memory_allocator.clone(),
         BufferCreateInfo {
-            usage: BufferUsage::UNIFORM_BUFFER,
+            usage: BufferUsage::VERTEX_BUFFER,
             ..Default::default()
         },
         AllocationCreateInfo {
@@ -86,143 +97,135 @@ fn main() {
                 | MemoryTypeFilter::HOST_SEQUENTIAL_WRITE,
             ..Default::default()
         },
-        data,
+        vec![vertex1, vertex2, vertex3],
     )
-    .expect("failed to create buffer");
+    .unwrap();
 
-    let source_content = 0..64;
+    let vs = get_vertex_shader_module(&device);
+    let fs = get_fragment_shader_module(&device);
 
-    let source = Buffer::from_iter(
-        memory_allocator.clone(),
-        BufferCreateInfo {
-            usage: BufferUsage::TRANSFER_SRC,
-            ..Default::default()
-        },
-        AllocationCreateInfo {
-            memory_type_filter: MemoryTypeFilter::PREFER_HOST
-                | MemoryTypeFilter::HOST_SEQUENTIAL_WRITE,
-            ..Default::default()
-        },
-        source_content,
-    )
-    .expect("failed to create source buffer");
-
-    let destination_content = (0..64).map(|_| 0);
-    let destination = Buffer::from_iter(
-        memory_allocator.clone(),
-        BufferCreateInfo {
-            usage: BufferUsage::TRANSFER_DST,
-            ..Default::default()
-        },
-        AllocationCreateInfo {
-            memory_type_filter: MemoryTypeFilter::PREFER_HOST
-                | MemoryTypeFilter::HOST_RANDOM_ACCESS,
-            ..Default::default()
-        },
-        destination_content,
-    )
-    .expect("failed to create destination buffer");
-
-    let command_buffer_allocator = StandardCommandBufferAllocator::new(
-        device.clone(),
-        StandardCommandBufferAllocatorCreateInfo::default(),
+    let pipeline = get_pipeline(
+        &device,
+        vs.clone(),
+        fs.clone(),
+        render_pass.clone(),
+        viewport.clone(),
     );
 
-    let mut builder = AutoCommandBufferBuilder::primary(
+    let mut command_buffers = get_command_buffers(
         &command_buffer_allocator,
-        queue_family_index,
-        CommandBufferUsage::OneTimeSubmit,
-    )
-    .unwrap();
-    let image = Image::new(
-        memory_allocator.clone(),
-        ImageCreateInfo {
-            image_type: ImageType::Dim2d,
-            format: Format::R8G8B8A8_UNORM,
-            extent: [20000, 20000, 1],
-            usage: ImageUsage::STORAGE | ImageUsage::TRANSFER_SRC,
-            ..Default::default()
-        },
-        AllocationCreateInfo {
-            memory_type_filter: MemoryTypeFilter::PREFER_DEVICE,
-            ..Default::default()
-        },
-    )
-    .unwrap();
-
-    let view = ImageView::new_default(image.clone()).unwrap();
-
-    let compute_pipeline = fractal::load_fractal_shader(&device);
-    let layout = compute_pipeline.layout().set_layouts().get(0).unwrap();
-
-    let descriptor_set_allocator =
-        StandardDescriptorSetAllocator::new(device.clone(), Default::default());
-
-    let pipeline_layout = compute_pipeline.layout();
-    let descriptor_set_layouts = pipeline_layout.set_layouts();
-    let descriptor_set_layout_index = 0;
-    let descriptor_set_layout = descriptor_set_layouts
-        .get(descriptor_set_layout_index)
-        .unwrap();
-    let descriptor_set = PersistentDescriptorSet::new(
-        &descriptor_set_allocator,
-        descriptor_set_layout.clone(),
-        [WriteDescriptorSet::image_view(0, view.clone())],
-        [],
+        &queue,
+        &pipeline,
+        &framebuffers,
+        &vertex_buffer,
     );
-    let set = PersistentDescriptorSet::new(
-        &descriptor_set_allocator,
-        layout.clone(),
-        [WriteDescriptorSet::image_view(0, view.clone())],
-        [],
-    )
-    .unwrap();
 
-    let buf = Buffer::from_iter(
-        memory_allocator.clone(),
-        BufferCreateInfo {
-            usage: BufferUsage::TRANSFER_DST,
-            ..Default::default()
-        },
-        AllocationCreateInfo {
-            memory_type_filter: MemoryTypeFilter::PREFER_HOST
-                | MemoryTypeFilter::HOST_RANDOM_ACCESS,
-            ..Default::default()
-        },
-        (0..20000 * 20000 * 4).map(|_| 0u8),
-    )
-    .expect("failed to create buffer");
-    builder
-        .bind_pipeline_compute(compute_pipeline.clone())
-        .unwrap()
-        .bind_descriptor_sets(
-            PipelineBindPoint::Compute,
-            compute_pipeline.layout().clone(),
-            0,
-            set,
-        )
-        .unwrap()
-        .dispatch([20000 / 8, 20000 / 8, 1])
-        .unwrap()
-        .copy_image_to_buffer(CopyImageToBufferInfo::image_buffer(
-            image.clone(),
-            buf.clone(),
-        ))
-        .unwrap();
-    let command_buffer = builder.build().unwrap();
+    let mut window_resized = false;
+    let mut recreate_swapchain = false;
 
-    let future = sync::now(device.clone())
-        .then_execute(queue.clone(), command_buffer)
-        .unwrap()
-        .then_signal_fence_and_flush()
-        .unwrap();
+    let frames_in_flight = images.len();
+    let mut fences: Vec<Option<Arc<FenceSignalFuture<_>>>> = vec![None; frames_in_flight];
+    let mut previous_fence_i = 0;
 
-    future.wait(None).unwrap();
+    event_loop.run(move |event, _, control_flow| {
+        match event {
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => {
+                *control_flow = ControlFlow::Exit;
+            }
+            Event::WindowEvent {
+                event: WindowEvent::Resized(_),
+                ..
+            } => {
+                window_resized = true;
+            }
+            Event::MainEventsCleared => {
+                if window_resized || recreate_swapchain {
+                    recreate_swapchain = false;
 
-    let buffer_content = buf.read().unwrap();
-    let image = ImageBuffer::<Rgba<u8>, _>::from_raw(20000, 20000, &buffer_content[..]).unwrap();
+                    let new_dimensions = window.inner_size();
 
-    image.save("image.png").unwrap();
+                    let (new_swapchain, new_images) = swapchain
+                        .recreate(SwapchainCreateInfo {
+                            image_extent: new_dimensions.into(),
+                            ..swapchain.create_info()
+                        })
+                        .expect("failed to recreate swapchain: {e}");
+                    swapchain = new_swapchain;
+                    let framebuffers = get_framebuffers(&new_images, &render_pass);
+                    if window_resized {
+                        window_resized = false;
 
-    println!("hooray!");
+                        viewport.extent = new_dimensions.into();
+                        let pipeline = get_pipeline(
+                            &device,
+                            vs.clone(),
+                            fs.clone(),
+                            render_pass.clone(),
+                            viewport.clone(),
+                        );
+                        command_buffers = get_command_buffers(
+                            &command_buffer_allocator,
+                            &queue,
+                            &pipeline,
+                            &framebuffers,
+                            &vertex_buffer,
+                        );
+                    }
+                }
+                let (image_i, suboptimal, acquire_future) =
+                    match swapchain::acquire_next_image(swapchain.clone(), None)
+                        .map_err(Validated::unwrap)
+                    {
+                        Ok(r) => r,
+                        Err(VulkanError::OutOfDate) => {
+                            recreate_swapchain = true;
+                            return;
+                        }
+                        Err(e) => panic!("failed to acquire next image{e}"),
+                    };
+                if suboptimal {
+                    recreate_swapchain = true;
+                }
+
+                if let Some(image_fence) = &fences[image_i as usize] {
+                    image_fence.wait(None).unwrap();
+                }
+                let previous_future = match fences[previous_fence_i as usize].clone() {
+                    None => {
+                        let mut now = sync::now(device.clone());
+                        now.cleanup_finished();
+
+                        now.boxed()
+                    }
+                    Some(fence) => fence.boxed(),
+                };
+                let future = previous_future
+                    .join(acquire_future)
+                    .then_execute(queue.clone(), command_buffers[image_i as usize].clone())
+                    .unwrap()
+                    .then_swapchain_present(
+                        queue.clone(),
+                        SwapchainPresentInfo::swapchain_image_index(swapchain.clone(), image_i),
+                    )
+                    .then_signal_fence_and_flush();
+
+                fences[image_i as usize] = match future.map_err(Validated::unwrap) {
+                    Ok(value) => Some(Arc::new(value)),
+                    Err(VulkanError::OutOfDate) => {
+                        recreate_swapchain = true;
+                        None
+                    }
+                    Err(e) => {
+                        println!("failed to flush future: {e}");
+                        None
+                    }
+                };
+                previous_fence_i = image_i;
+            }
+            _ => (),
+        };
+    });
 }

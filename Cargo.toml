@@ -9,6 +9,7 @@ edition = "2024"
 image = "0.25.10"
 vulkano = "0.34.0"
 vulkano-shaders = "0.34.0"
+winit = "0.28.0"
 
 [build-dependencies]
 
