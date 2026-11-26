@@ -1,39 +1,32 @@
-use image::{ImageBuffer, Rgba};
+use glam::{Mat4, Vec4};
 use shader::MyVertex;
 use std::sync::Arc;
-use vulkano::buffer::{Buffer, BufferContents, BufferCreateInfo, BufferUsage};
+use vulkano::buffer::{Buffer, BufferCreateInfo, BufferUsage};
 use vulkano::command_buffer::allocator::{
     StandardCommandBufferAllocator, StandardCommandBufferAllocatorCreateInfo,
 };
-use vulkano::command_buffer::{
-    AutoCommandBufferBuilder, ClearColorImageInfo, CommandBufferUsage, CopyBufferInfo,
-    CopyImageToBufferInfo, RenderPassBeginInfo, SubpassBeginInfo, SubpassContents, SubpassEndInfo,
-};
+use vulkano::descriptor_set::PersistentDescriptorSet;
 use vulkano::descriptor_set::allocator::StandardDescriptorSetAllocator;
-use vulkano::device::physical::PhysicalDeviceType;
-use vulkano::device::{Device, DeviceCreateInfo, DeviceExtensions, QueueCreateInfo, QueueFlags};
-use vulkano::format::Format;
-use vulkano::image::{Image, ImageCreateInfo, ImageType, ImageUsage};
 use vulkano::instance::{Instance, InstanceCreateFlags, InstanceCreateInfo};
 use vulkano::memory::allocator::{AllocationCreateInfo, MemoryTypeFilter, StandardMemoryAllocator};
 use vulkano::pipeline::graphics::viewport::Viewport;
-use vulkano::shader::spirv::MemoryModel::Vulkan;
 use vulkano::swapchain::{Surface, SwapchainCreateInfo, SwapchainPresentInfo};
 use vulkano::sync::future::FenceSignalFuture;
-use vulkano::sync::{self, GpuFuture, event};
+use vulkano::sync::{self, GpuFuture};
 use vulkano::{Validated, VulkanError, VulkanLibrary, swapchain};
-use winit::dpi::Position::Physical;
 
 use winit::event::{Event, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
-use winit::window::{Window, WindowBuilder};
+use winit::window::WindowBuilder;
 
 use crate::init::{get_command_buffers, get_framebuffers, get_pipeline, get_render_pass};
-use crate::shader::{get_fragment_shader_module, get_vertex_shader_module};
+use crate::shader::{get_fragment_shader_module, get_vertex_shader_module, vert};
 
+mod camera;
 mod computeshader;
 mod fractal;
 mod init;
+mod object;
 mod shader;
 
 fn main() {
@@ -75,16 +68,59 @@ fn main() {
 
     let render_pass = get_render_pass(&device, &swapchain);
 
-    let mut framebuffers = get_framebuffers(&images, &render_pass);
+    let framebuffers = get_framebuffers(&images, &render_pass);
 
     let mut viewport = Viewport {
         offset: [0.0, 0.0],
         extent: window.inner_size().into(),
         depth_range: 0.0..=1.0,
     };
-    let vertex1 = MyVertex::new([-0.5, -0.5]);
-    let vertex2 = MyVertex::new([0.0, 0.5]);
-    let vertex3 = MyVertex::new([0.5, -0.25]);
+
+    let camera = camera::Camera::new([0., 0., 0.], [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+
+    let geom = object::Object::new(
+        [2., 0., 0.],
+        vec![[[-0.1, 0.2, 0.3], [0.4, -0.1, -0.4], [0.6, 0.3, 0.1]]],
+    );
+
+    let (r, t, n, f) = (1., 0.75, 0.5, 1.);
+
+    let projection = Mat4 {
+        x_axis: Vec4::new(n / r, 0., 0., 0.),
+        y_axis: Vec4::new(0., n / t, 0., 0.),
+        z_axis: Vec4::new(0., 0., -(f + n) / (f - n), -2. * f * n / (f - n)),
+        w_axis: Vec4::new(0., 0., -1., 0.),
+    }
+    .to_cols_array_2d();
+
+    let ubo = vert::UniformBufferObject {
+        model: geom.model().to_cols_array_2d(),
+        view: camera.view().to_cols_array_2d(),
+        projection: projection,
+    };
+
+    let ubo_buffer = Buffer::from_data(
+        memory_allocator.clone(),
+        BufferCreateInfo {
+            usage: BufferUsage::UNIFORM_BUFFER,
+            ..Default::default()
+        },
+        AllocationCreateInfo {
+            memory_type_filter: MemoryTypeFilter::PREFER_DEVICE
+                | MemoryTypeFilter::HOST_SEQUENTIAL_WRITE,
+            ..Default::default()
+        },
+        ubo,
+    );
+
+    let descriptor_set_allocator =
+        StandardDescriptorSetAllocator::new(device.clone(), Default::default());
+    let descriptor_set = PersistentDescriptorSet::new(
+        &descriptor_set_allocator,
+        layout,
+        descriptor_writes,
+        descriptor_copies,
+    );
 
     let vertex_buffer = Buffer::from_iter(
         memory_allocator.clone(),
@@ -97,7 +133,7 @@ fn main() {
                 | MemoryTypeFilter::HOST_SEQUENTIAL_WRITE,
             ..Default::default()
         },
-        vec![vertex1, vertex2, vertex3],
+        geom.mesh(),
     )
     .unwrap();
 
