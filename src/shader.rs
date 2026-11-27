@@ -1,26 +1,5 @@
 use std::sync::Arc;
-use vulkano::{
-    buffer::{Buffer, BufferContents, BufferCreateInfo, BufferUsage, Subbuffer},
-    device::Device,
-    format::Format,
-    image::{Image, view::ImageView},
-    memory::allocator::{AllocationCreateInfo, MemoryTypeFilter, StandardMemoryAllocator},
-    pipeline::{
-        GraphicsPipeline, Pipeline, PipelineShaderStageCreateInfo,
-        graphics::{
-            GraphicsPipelineCreateInfo,
-            color_blend::{ColorBlendAttachmentState, ColorBlendState},
-            input_assembly::InputAssemblyState,
-            multisample::MultisampleState,
-            rasterization::RasterizationState,
-            vertex_input::{Vertex, VertexDefinition},
-            viewport::{Viewport, ViewportState},
-        },
-        layout::{PipelineDescriptorSetLayoutCreateInfo, PipelineLayout},
-    },
-    render_pass::{Framebuffer, FramebufferCreateInfo, Subpass},
-    shader::ShaderModule,
-};
+use vulkano::{device::Device, shader::ShaderModule};
 
 pub mod vert {
     use vulkano_shaders::shader;
@@ -43,11 +22,6 @@ pub mod vert {
     }
 }
 
-fn get_vertex_shader(dev: &Arc<Device>) -> PipelineShaderStageCreateInfo {
-    let shader = vert::load(dev.clone()).unwrap();
-    let vs = shader.entry_point("main").unwrap();
-    PipelineShaderStageCreateInfo::new(vs)
-}
 pub fn get_vertex_shader_module(dev: &Arc<Device>) -> Arc<ShaderModule> {
     vert::load(dev.clone()).unwrap()
 }
@@ -64,12 +38,6 @@ pub mod frag {
                 }
             "
     }
-}
-
-fn get_fragment_shader(dev: &Arc<Device>) -> PipelineShaderStageCreateInfo {
-    let shader = frag::load(dev.clone()).unwrap();
-    let fs = shader.entry_point("main").unwrap();
-    PipelineShaderStageCreateInfo::new(fs)
 }
 
 pub fn get_fragment_shader_module(dev: &Arc<Device>) -> Arc<ShaderModule> {

@@ -1,12 +1,12 @@
 use glam::{Mat4, Vec4};
-use shader::MyVertex;
 use std::sync::Arc;
+use std::time::UNIX_EPOCH;
 use vulkano::buffer::{Buffer, BufferCreateInfo, BufferUsage};
 use vulkano::command_buffer::allocator::{
     StandardCommandBufferAllocator, StandardCommandBufferAllocatorCreateInfo,
 };
-use vulkano::descriptor_set::PersistentDescriptorSet;
 use vulkano::descriptor_set::allocator::StandardDescriptorSetAllocator;
+use vulkano::descriptor_set::{PersistentDescriptorSet, WriteDescriptorSet};
 use vulkano::instance::{Instance, InstanceCreateFlags, InstanceCreateInfo};
 use vulkano::memory::allocator::{AllocationCreateInfo, MemoryTypeFilter, StandardMemoryAllocator};
 use vulkano::pipeline::graphics::viewport::Viewport;
@@ -22,10 +22,12 @@ use winit::window::WindowBuilder;
 use crate::init::{get_command_buffers, get_framebuffers, get_pipeline, get_render_pass};
 use crate::shader::{get_fragment_shader_module, get_vertex_shader_module, vert};
 
+mod bgshader;
 mod camera;
 mod computeshader;
 mod fractal;
 mod init;
+mod mathutils;
 mod object;
 mod shader;
 
@@ -76,27 +78,27 @@ fn main() {
         depth_range: 0.0..=1.0,
     };
 
-    let camera = camera::Camera::new([0., 0., 0.], [[1., 0., 0.], [0., 1., 0.], [0., 0., 1.]]);
+    let camera = camera::Camera::new([0., 0., 0.], [[0., -1., 0.], [0., 0., 1.], [1., 0., 0.]]);
 
     let geom = object::Object::new(
-        [2., 0., 0.],
-        vec![[[-0.1, 0.2, 0.3], [0.4, -0.1, -0.4], [0.6, 0.3, 0.1]]],
+        [0., 0., 0.],
+        vec![[[4., -0.5, 0.2], [4., -0.5, -0.2], [4., 0.5, 0.2]]],
     );
 
-    let (r, t, n, f) = (1., 0.75, 0.5, 1.);
+    let (r, t, n, f) = (1.0_f32, 0.75, 0.5, 100.0);
 
     let projection = Mat4 {
         x_axis: Vec4::new(n / r, 0., 0., 0.),
-        y_axis: Vec4::new(0., n / t, 0., 0.),
-        z_axis: Vec4::new(0., 0., -(f + n) / (f - n), -2. * f * n / (f - n)),
-        w_axis: Vec4::new(0., 0., -1., 0.),
+        y_axis: Vec4::new(0., -n / t, 0., 0.), // negative: Vulkan Y points down
+        z_axis: Vec4::new(0., 0., (f + n) / (n - f), -1.), // -1 here makes w_clip = -z
+        w_axis: Vec4::new(0., 0., 2. * n * f / (n - f), 0.),
     }
     .to_cols_array_2d();
 
     let ubo = vert::UniformBufferObject {
         model: geom.model().to_cols_array_2d(),
         view: camera.view().to_cols_array_2d(),
-        projection: projection,
+        projection,
     };
 
     let ubo_buffer = Buffer::from_data(
@@ -111,16 +113,30 @@ fn main() {
             ..Default::default()
         },
         ubo,
+    )
+    .unwrap();
+
+    let vs = get_vertex_shader_module(&device);
+    let fs = get_fragment_shader_module(&device);
+
+    let (pipeline, layout) = get_pipeline(
+        &device,
+        vs.clone(),
+        fs.clone(),
+        render_pass.clone(),
+        viewport.clone(),
     );
 
+    let set_layout = layout.set_layouts()[0].clone();
     let descriptor_set_allocator =
         StandardDescriptorSetAllocator::new(device.clone(), Default::default());
     let descriptor_set = PersistentDescriptorSet::new(
         &descriptor_set_allocator,
-        layout,
-        descriptor_writes,
-        descriptor_copies,
-    );
+        set_layout.clone(),
+        [WriteDescriptorSet::buffer(0, ubo_buffer.clone())],
+        [],
+    )
+    .unwrap();
 
     let vertex_buffer = Buffer::from_iter(
         memory_allocator.clone(),
@@ -136,23 +152,13 @@ fn main() {
         geom.mesh(),
     )
     .unwrap();
-
-    let vs = get_vertex_shader_module(&device);
-    let fs = get_fragment_shader_module(&device);
-
-    let pipeline = get_pipeline(
-        &device,
-        vs.clone(),
-        fs.clone(),
-        render_pass.clone(),
-        viewport.clone(),
-    );
-
     let mut command_buffers = get_command_buffers(
         &command_buffer_allocator,
         &queue,
         &pipeline,
         &framebuffers,
+        &descriptor_set,
+        &layout,
         &vertex_buffer,
     );
 
@@ -162,8 +168,21 @@ fn main() {
     let frames_in_flight = images.len();
     let mut fences: Vec<Option<Arc<FenceSignalFuture<_>>>> = vec![None; frames_in_flight];
     let mut previous_fence_i = 0;
+    let mut time_prev = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_millis();
 
     event_loop.run(move |event, _, control_flow| {
+        let current_time = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_millis();
+        let dt = current_time - time_prev;
+        time_prev = current_time;
+
+        //geom.orbit_x(dt as f32, (1 / 1000) as f32);
+
         match event {
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
@@ -195,7 +214,7 @@ fn main() {
                         window_resized = false;
 
                         viewport.extent = new_dimensions.into();
-                        let pipeline = get_pipeline(
+                        let (pipeline, layout) = get_pipeline(
                             &device,
                             vs.clone(),
                             fs.clone(),
@@ -207,6 +226,8 @@ fn main() {
                             &queue,
                             &pipeline,
                             &framebuffers,
+                            &descriptor_set,
+                            &layout,
                             &vertex_buffer,
                         );
                     }

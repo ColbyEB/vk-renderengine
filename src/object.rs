@@ -1,3 +1,4 @@
+use crate::mathutils::dot;
 use glam::{Mat4, Vec4};
 use vulkano::{buffer::BufferContents, pipeline::graphics::vertex_input::Vertex};
 
@@ -54,26 +55,31 @@ impl Object {
             mesh: mesh.iter().map(|t| Triangle::from(*t)).collect(),
         }
     }
-    //pub fn mesh(self) -> Vec<[[f32; 3]; 3]> {
-    //    self.mesh.iter().map(|&t| t.into()).collect()
-    //}
 
-    pub fn mesh(self) -> Vec<Triangle> {
-        self.mesh
+    pub fn mesh(self) -> Vec<TriangleVertex> {
+        self.mesh.iter().map(|&t| t.verts).flatten().collect()
+    }
+
+    pub fn orbit_x(&mut self, dt: f32, omega: f32) {
+        let theta = dt * omega;
+        let rot_mat = [
+            [1.0, 0.0, 0.0],
+            [0.0, f32::cos(theta), -f32::sin(theta)],
+            [0.0, f32::sin(theta), f32::cos(theta)],
+        ];
+        self.pos = [
+            dot(rot_mat[0], self.pos),
+            dot(rot_mat[1], self.pos),
+            dot(rot_mat[2], self.pos),
+        ];
     }
 
     pub fn model(&self) -> Mat4 {
         Mat4 {
-            x_axis: Vec4::new(1., 0., 0., self.pos[0]),
-            y_axis: Vec4::new(0., 1., 0., self.pos[1]),
-            z_axis: Vec4::new(0., 0., 1., self.pos[2]),
-            w_axis: Vec4::new(0., 0., 0., 1.),
+            x_axis: Vec4::new(1., 0., 0., 0.),
+            y_axis: Vec4::new(0., 1., 0., 0.),
+            z_axis: Vec4::new(0., 0., 1., 0.),
+            w_axis: Vec4::new(self.pos[0], self.pos[1], self.pos[2], 1.),
         }
     }
 }
-
-//#[repr(C)]
-//#[derive(BufferContents, Clone, Copy)]
-//pub struct Mat4 {
-//    mat: [[f32; 4]; 4],
-//}
