@@ -7,11 +7,17 @@ use vulkano::{buffer::BufferContents, pipeline::graphics::vertex_input::Vertex};
 pub struct TriangleVertex {
     #[format(R32G32B32_SFLOAT)]
     position: [f32; 3],
+    #[format(R32G32_SFLOAT)]
+    aTexCoord: [f32; 2],
 }
 
-impl From<[f32; 3]> for TriangleVertex {
-    fn from(value: [f32; 3]) -> Self {
-        TriangleVertex { position: value }
+impl From<([f32; 3], [f32; 2])> for TriangleVertex {
+    fn from(value: ([f32; 3], [f32; 2])) -> Self {
+        let (position, aTexCoord) = value;
+        TriangleVertex {
+            position,
+            aTexCoord,
+        }
     }
 }
 #[allow(dead_code)]
@@ -22,15 +28,15 @@ pub struct Triangle {
 }
 
 impl Triangle {
-    fn new(verts: [[f32; 3]; 3]) -> Self {
+    fn new(verts: [([f32; 3], [f32; 2]); 3]) -> Self {
         Triangle {
             verts: verts.map(TriangleVertex::from),
         }
     }
 }
 
-impl From<[[f32; 3]; 3]> for Triangle {
-    fn from(verts: [[f32; 3]; 3]) -> Self {
+impl From<[([f32; 3], [f32; 2]); 3]> for Triangle {
+    fn from(verts: [([f32; 3], [f32; 2]); 3]) -> Self {
         Triangle {
             verts: verts.map(TriangleVertex::from),
         }
@@ -49,7 +55,7 @@ pub struct Object {
 }
 
 impl Object {
-    pub fn new(pos: [f32; 3], mesh: Vec<[[f32; 3]; 3]>) -> Self {
+    pub fn new(pos: [f32; 3], mesh: Vec<[([f32; 3], [f32; 2]); 3]>) -> Self {
         Object {
             pos,
             mesh: mesh.iter().map(|t| Triangle::from(*t)).collect(),

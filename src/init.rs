@@ -6,7 +6,6 @@ use vulkano::command_buffer::{
     AutoCommandBufferBuilder, CommandBufferUsage, PrimaryAutoCommandBuffer, RenderPassBeginInfo,
     SubpassBeginInfo, SubpassContents, SubpassEndInfo,
 };
-use vulkano::descriptor_set::allocator::StandardDescriptorSetAllocator;
 use vulkano::descriptor_set::{PersistentDescriptorSet, WriteDescriptorSet};
 use vulkano::device::physical::{PhysicalDevice, PhysicalDeviceType};
 use vulkano::device::{
@@ -17,7 +16,6 @@ use vulkano::image::{Image, ImageUsage};
 use vulkano::instance::Instance;
 use vulkano::pipeline::graphics::GraphicsPipelineCreateInfo;
 use vulkano::pipeline::graphics::color_blend::{ColorBlendAttachmentState, ColorBlendState};
-use vulkano::pipeline::graphics::depth_stencil::DepthStencilState;
 use vulkano::pipeline::graphics::input_assembly::InputAssemblyState;
 use vulkano::pipeline::graphics::multisample::MultisampleState;
 use vulkano::pipeline::graphics::rasterization::{CullMode, RasterizationState};
@@ -34,7 +32,6 @@ use winit::dpi::PhysicalSize;
 use vulkano::pipeline::graphics::vertex_input::{Vertex, VertexDefinition};
 
 use crate::object::{Triangle, TriangleVertex};
-use crate::shader::vert::UniformBufferObject;
 
 fn get_extensions() -> DeviceExtensions {
     DeviceExtensions {

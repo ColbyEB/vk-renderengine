@@ -8,6 +8,8 @@ pub mod vert {
         src: r"
                 #version 460
                 layout(location = 0) in vec3 position;
+                layout(location = 1) in vec2 aTexCoord;
+                layout(location = 0) out vec2 TexCoord;
                 
                 layout(set = 0, binding = 0) uniform UniformBufferObject {
                     mat4 model;
@@ -17,6 +19,7 @@ pub mod vert {
 
                 void main() {
                     gl_Position = ubo.projection * ubo.view * ubo.model * vec4(position, 1.0);
+                    TexCoord = aTexCoord;
                 }
             "
     }
@@ -31,10 +34,13 @@ pub mod frag {
         ty: "fragment",
         src: r"
                 #version 460
+                layout(location=0) in vec2 aTexCoord;
                 layout(location=0) out vec4 f_color;
 
+                layout(set=0, binding=1) uniform sampler2D image;
+
                 void main() {
-                    f_color = vec4(1.0, 1.0, 1.0, 1.0);
+                    f_color = texture(image, aTexCoord);
                 }
             "
     }

@@ -23,13 +23,15 @@ use crate::init::{get_command_buffers, get_framebuffers, get_pipeline, get_rende
 use crate::shader::{get_fragment_shader_module, get_vertex_shader_module, vert};
 
 mod bgshader;
-mod camera;
 mod computeshader;
 mod fractal;
 mod init;
+mod load_textures;
 mod mathutils;
 mod object;
 mod shader;
+
+static TEXTURES: &[&str] = &["objects/texture.jpg"];
 
 fn main() {
     let event_loop = EventLoop::new();
@@ -72,20 +74,36 @@ fn main() {
 
     let framebuffers = get_framebuffers(&images, &render_pass);
 
+    let gpu_images = load_textures::load_all(
+        TEXTURES,
+        memory_allocator.clone(),
+        &command_buffer_allocator,
+        device.clone(),
+        queue.clone(),
+    );
+
     let mut viewport = Viewport {
         offset: [0.0, 0.0],
         extent: window.inner_size().into(),
         depth_range: 0.0..=1.0,
     };
-
-    let camera = camera::Camera::new([0., 0., 0.], [[0., -1., 0.], [0., 0., 1.], [1., 0., 0.]]);
+    let camera = glam::camera::rh::view::look_at_mat4(
+        [0., 0., 0.].into(),
+        [1., 0., 0.].into(),
+        [0., 0., 1.].into(),
+    );
+    //let camera = camera::Camera::new([0., 0., 0.], [[0., -1., 0.], [0., 0., 1.], [1., 0., 0.]]);
 
     let geom = object::Object::new(
         [0., 0., 0.],
-        vec![[[4., -0.5, 0.2], [4., -0.5, -0.2], [4., 0.5, 0.2]]],
+        vec![[
+            ([4., -1.0, -1.0], [0., 0.]),
+            ([4., 1.0, -1.0], [0.02, 0.]),
+            ([10., 1.0, 1.0], [0.02, 0.02]),
+        ]],
     );
 
-    let (r, t, n, f) = (1.0_f32, 0.75, 0.5, 100.0);
+    let (r, t, n, f) = (0.75_f32, 0.75, 0.75, 100.0);
 
     let projection = Mat4 {
         x_axis: Vec4::new(n / r, 0., 0., 0.),
@@ -97,7 +115,7 @@ fn main() {
 
     let ubo = vert::UniformBufferObject {
         model: geom.model().to_cols_array_2d(),
-        view: camera.view().to_cols_array_2d(),
+        view: camera.to_cols_array_2d(),
         projection,
     };
 
@@ -127,13 +145,18 @@ fn main() {
         viewport.clone(),
     );
 
+    let temp_image = gpu_images.get(0).unwrap();
+
     let set_layout = layout.set_layouts()[0].clone();
     let descriptor_set_allocator =
         StandardDescriptorSetAllocator::new(device.clone(), Default::default());
     let descriptor_set = PersistentDescriptorSet::new(
         &descriptor_set_allocator,
         set_layout.clone(),
-        [WriteDescriptorSet::buffer(0, ubo_buffer.clone())],
+        [
+            WriteDescriptorSet::buffer(0, ubo_buffer.clone()),
+            WriteDescriptorSet::image_view_sampler(1, temp_image.0.clone(), temp_image.1.clone()),
+        ],
         [],
     )
     .unwrap();
